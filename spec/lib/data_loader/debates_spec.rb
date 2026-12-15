@@ -161,4 +161,84 @@ describe DataLoader::Debates do
       end
     end
   end
+
+  # A day the 09:15 load misses, because the file was not published yet or the run
+  # raised, has to be picked up later without rewriting house-days already loaded.
+  # See https://github.com/openaustralia/theyvoteforyou/issues/1820
+  describe ".load_missing!" do
+    let(:xml) { File.read(File.expand_path("../../fixtures/2009-11-25.xml", __dir__)) }
+    let(:loaded_date) { Date.new(2009, 11, 25) }
+    let(:missed_date) { Date.new(2009, 11, 26) }
+
+    def url_for(house, date)
+      "#{Rails.configuration.xml_data_base_url}scrapedxml/#{house}_debates/#{date}.xml"
+    end
+
+    def xml_on(date)
+      xml.gsub("2009-11-25", date.to_s)
+    end
+
+    def stub_house_day(date, body)
+      stub_request(:get, url_for("representatives", date)).to_return(body: body, headers: { "Content-Type" => "text/xml" })
+      stub_request(:get, url_for("senate", date)).to_return(status: 404)
+    end
+
+    before do
+      xml.scan(%r{uk\.org\.publicwhip/member/(\d+)}).flatten.uniq.each_with_index do |id, i|
+        Member.create!(gid: "uk.org.publicwhip/member/#{id}",
+                       source_gid: "", title: "", first_name: "Member", last_name: id,
+                       constituency: "", party: i.even? ? "Party A" : "Party B",
+                       house: "representatives",
+                       entered_house: Date.new(2000, 1, 1), left_house: Date.new(2020, 1, 1),
+                       person: create(:person))
+      end
+
+      stub_house_day(loaded_date, xml_on(loaded_date))
+      stub_house_day(missed_date, xml_on(missed_date))
+    end
+
+    it "loads a house-day the database does not have and leaves one that already matches" do
+      described_class.load!(loaded_date)
+      vote_ids = Vote.joins(:division).where(divisions: { date: loaded_date }).order(:id).pluck(:id)
+
+      described_class.load_missing!(loaded_date, missed_date)
+
+      expect(Division.where(date: missed_date).order(:number).pluck(:number)).to eq([1, 2])
+      expect(Vote.joins(:division).where(divisions: { date: loaded_date }).order(:id).pluck(:id)).to eq(vote_ids)
+    end
+
+    it "loads the rest of a house-day that was only partly saved" do
+      described_class.load!(loaded_date)
+      Division.find_by!(date: loaded_date, number: 2).destroy!
+
+      described_class.load_missing!(loaded_date)
+
+      expect(Division.where(date: loaded_date).order(:number).pluck(:number)).to eq([1, 2])
+    end
+
+    it "loads a later day when an earlier day fails, then raises" do
+      broken_date = Date.new(2009, 11, 24)
+      broken_xml = xml_on(broken_date).gsub("uk.org.publicwhip/member/", "uk.org.publicwhip/member/missing-")
+      stub_house_day(broken_date, broken_xml)
+      allow(Sentry).to receive(:capture_exception)
+
+      expect { described_class.load_missing!(broken_date, loaded_date) }
+        .to raise_error(RuntimeError, /Couldn't find member by gid/)
+
+      expect(Division.where(date: broken_date)).to be_empty
+      expect(Division.where(date: loaded_date).count).to eq(2)
+      expect(Sentry).to have_received(:capture_exception).with(instance_of(RuntimeError))
+    end
+  end
+
+  describe ".daily_range" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    it "ends on yesterday in Sydney and covers the lookback" do
+      # 23:30 UTC is 09:30 the next morning in Sydney (AEST, UTC+10) through September
+      travel_to Time.utc(2026, 9, 13, 23, 30) do
+        expect(described_class.daily_range).to eq(Date.new(2026, 8, 17)..Date.new(2026, 9, 13))
+      end
+    end
+  end
 end

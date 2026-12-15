@@ -147,14 +147,30 @@ namespace :application do
       end
     end
 
-    desc "Reload members, offices and electorates - load yesterday's divisions - update caches"
-    task daily: :environment do
-      # Get yesterday's system date to avoid Rails UTC timezone
-      yesterday = Time.zone.now.yesterday.to_date.to_s
+    desc "Load house-days in a date or inclusive range whose XML has divisions the database does not (YYYY-MM-DD)"
+    task :missing, %i[from_date to_date] => %i[environment set_logger_to_stdout] do |_t, args|
+      abort "Usage: rake application:load:missing[YYYY-MM-DD] or rake application:load:missing[YYYY-MM-DD,YYYY-MM-DD]" if args[:from_date].blank?
 
+      from_date = Date.parse(args[:from_date])
+      to_date = args[:to_date] ? Date.parse(args[:to_date]) : from_date
+      DataLoader::Debates.load_missing!(from_date, to_date)
+    end
+
+    desc "Reload members, offices and electorates - load divisions missing from recent sitting days - update caches"
+    task daily: %i[environment set_logger_to_stdout] do
       task("application:load:members").invoke
-      task("application:load:divisions").invoke(yesterday)
+
+      # Keep going through the window inside load_missing!, then rebuild the caches
+      # even if a day raised, and re-raise so the cron monitor still reports it.
+      range = DataLoader::Debates.daily_range
+      load_error = nil
+      begin
+        DataLoader::Debates.load_missing!(range.begin, range.end)
+      rescue StandardError => e
+        load_error = e
+      end
       task("application:cache:all").invoke
+      raise load_error if load_error
     end
 
     desc "Load Popolo data from a URL"

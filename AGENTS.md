@@ -138,7 +138,8 @@ is Australia-specific.
 - **Australia**: `debates_xml.rb` / `division_xml.rb` parse ParlParse-format debate XML from data.openaustralia.org.au
   (produced by the separate `openaustralia-parser` project) into `Division`/`Vote`/`Whip` records.
   `members.rb`/`offices.rb`/`electorates.rb` load MP/electorate data. Invoked via `application:load:*` rake tasks;
-  `application:load:daily` runs nightly via cron in production (09:15).
+  `application:load:daily` runs nightly via cron in production (09:15) and rechecks recent days for divisions
+  that were never loaded.
 - **Ukraine (and other Popolo countries)**: `popolo.rb` loads people *or* vote data from Popolo-format JSON (produced by
   EveryPolitician / a morph.io scraper plus the `morph_popolo` proxy) via `application:load:popolo[url]`. Whichever
   Popolo content the file contains determines what gets loaded. No separate flag needed.
